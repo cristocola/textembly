@@ -1,17 +1,49 @@
 # Textembly
 
-Textembly is a small reader and editor for plain text. Its editor and its file
-handling are written in x86-64 assembly and link against glibc. An optional
-window edition adds a thin C++ layer on [FLTK](https://www.fltk.org/).
+A plain-text editor built to be as fast and as small as possible.
 
-## Requirements
+The editor and all of its file handling are written in x86-64 assembly, and
+the whole program is a single file of about 19 KB. It opens in about a
+millisecond and saves safely. There is an optional window version built on the lightweight
+[FLTK](https://www.fltk.org/) toolkit.
 
-- x86-64 Linux with glibc
-- NASM, Make, and a C compiler (used as the linker driver)
-- For the window: a C++17 compiler and FLTK 1.4 (`fltk-config` on the path)
-- For the tests: Python 3
+## How fast
 
-## Terminal editor
+Measured on an Intel i9-14900K running Linux: the time from launching the
+editor until the file's text is on screen, the median of many runs. The
+window versions ran in KDE's KWin on Wayland.
+
+| Opening | Textembly | nano 9.3 | vim 9.2 |
+| --- | --- | --- | --- |
+| a small file | **~1 ms** | ~3 ms | ~10 ms |
+| a 50 MiB file | **12 ms** | 112 ms | 39 ms |
+| memory, 50 MiB file | **53 MiB** | 112 MiB | 76 MiB |
+
+| Window version | Textembly window | Kate 26.08 |
+| --- | --- | --- |
+| time to first frame | **24 ms** | 88 ms |
+| memory | **29 MiB** | 97 MiB |
+
+## Download
+
+Ready-made programs for x86-64 Linux are on the
+[Releases page](https://github.com/cristocola/textembly/releases).
+
+```sh
+chmod +x textembly
+./textembly notes.txt
+```
+
+The terminal editor needs nothing else (glibc 2.34 or newer, which every
+current distribution has). The window version also needs FLTK 1.4 installed
+(on Arch: `pacman -S fltk`).
+
+## Build from source
+
+You need NASM, Make and a C compiler; for the window also a C++17 compiler and
+FLTK 1.4; for the tests Python 3.
+
+### Terminal editor
 
 ```sh
 make
@@ -29,7 +61,7 @@ Use `./textembly -- --help` to edit a file literally named `--help`.
 | Ctrl+S | Save to the current path |
 | Ctrl+Q | Quit. Press again to discard unsaved edits. |
 
-## Window
+### Window
 
 ```sh
 make window

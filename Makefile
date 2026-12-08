@@ -18,7 +18,7 @@ textembly-window-core.o: textembly.asm
 	$(NASM) -D WINDOW_CORE $(NASMFLAGS) -o $@ $<
 
 textembly-window: textembly-window.cpp textembly-window-core.o
-	$(CXX) -std=c++17 -O2 -Wall -Wextra $(LDFLAGS) -o $@ $^ $$(fltk-config --cxxflags --ldflags)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Wl,--as-needed $(LDFLAGS) -o $@ $^ $$(fltk-config --cxxflags --ldflags)
 
 check: textembly
 	python3 tests/smoke.py ./textembly
