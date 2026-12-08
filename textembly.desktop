@@ -1,0 +1,11 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Type=Application
+Name=Textembly
+GenericName=Text Editor
+Comment=Read and edit plain-text files
+Exec=textembly -- %f
+Icon=accessories-text-editor
+Terminal=true
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;
