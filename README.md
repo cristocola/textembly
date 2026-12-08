@@ -24,9 +24,16 @@ window versions ran in KDE's KWin on Wayland.
 | time to first frame | **24 ms** | 88 ms |
 | memory | **29 MiB** | 97 MiB |
 
-## Download
+## Install
 
-Ready-made programs for x86-64 Linux are on the
+On Arch Linux, from the [AUR](https://aur.archlinux.org/packages/textembly):
+
+```sh
+yay -S textembly           # terminal editor
+yay -S textembly-window    # window version
+```
+
+Anywhere else, ready-made programs for x86-64 Linux are on the
 [Releases page](https://github.com/cristocola/textembly/releases).
 
 ```sh
@@ -36,7 +43,7 @@ chmod +x textembly
 
 The terminal editor needs nothing else (glibc 2.34 or newer, which every
 current distribution has). The window version also needs FLTK 1.4 installed
-(on Arch: `pacman -S fltk`).
+(`libfltk` 1.4 from your distribution).
 
 ## Build from source
 
