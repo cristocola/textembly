@@ -42,8 +42,8 @@ chmod +x textembly
 ```
 
 The terminal editor needs nothing else (glibc 2.34 or newer, which every
-current distribution has). The window version also needs FLTK 1.4 installed
-(`libfltk` 1.4 from your distribution).
+current distribution has). The window version also needs FLTK 1.4
+from your distribution.
 
 ## Build from source
 
