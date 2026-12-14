@@ -1,5 +1,5 @@
-// Textembly: a plain-text editor window. FLTK draws the window and edits the
-// text; the assembly core in textembly.asm loads and saves the file.
+// Textembly: a plain text editor window. FLTK draws the window and edits the
+// text; the assembly core in textembly.asm loads, checks and saves the file.
 #include <FL/Fl.H>
 #include <FL/Fl_Window.H>
 #include <FL/Fl_Group.H>
@@ -33,33 +33,6 @@ extern "C" const char *core_save(const char *, size_t);
 // re-measures the whole text on every keystroke (about 4 ms per MiB), so
 // bigger files open unwrapped; the Wrap button still turns it on.
 static const size_t wrap_limit = 4 << 20;
-
-// Strict UTF-8: no overlong forms, surrogates or code points above U+10FFFF.
-static bool valid_utf8(const char *text, size_t size) {
-    const auto *s = reinterpret_cast<const unsigned char *>(text);
-    size_t i = 0;
-    while (i < size) {
-        unsigned char c = s[i];
-        if (c < 0x80) { ++i; continue; }
-        size_t length;
-        unsigned char low = 0x80, high = 0xbf;  // range of the second byte
-        if (c >= 0xc2 && c <= 0xdf) length = 2;
-        else if (c >= 0xe0 && c <= 0xef) {
-            length = 3;
-            if (c == 0xe0) low = 0xa0;
-            if (c == 0xed) high = 0x9f;
-        } else if (c >= 0xf0 && c <= 0xf4) {
-            length = 4;
-            if (c == 0xf0) low = 0x90;
-            if (c == 0xf4) high = 0x8f;
-        } else return false;
-        if (size - i < length || s[i + 1] < low || s[i + 1] > high) return false;
-        for (size_t k = 2; k < length; ++k)
-            if ((s[i + k] & 0xc0) != 0x80) return false;
-        i += length;
-    }
-    return true;
-}
 
 class EditorWindow : public Fl_Window {
     static const int bar = 36;  // toolbar height
@@ -150,28 +123,16 @@ public:
         end();
     }
 
-    bool load() {
+    // The core has checked the text, so a CR only occurs as CR LF in a CRLF file.
+    void load() {
         const FileData file = core_data();
-        if (!valid_utf8(file.data, file.size)) {
-            fl_alert("This file is not valid UTF-8. Textembly edits UTF-8 and ASCII text only.");
-            return false;
-        }
         crlf = core_crlf();
         std::string contents;
-        contents.reserve(file.size);
-        for (size_t i = 0; i < file.size; ++i) {
-            if (file.data[i] == '\r') {
-                if (i + 1 == file.size || file.data[i + 1] != '\n' || !crlf) {
-                    fl_alert("This file mixes line endings. Textembly keeps either LF or CRLF, not both.");
-                    return false;
-                }
-                continue;
-            }
-            if (file.data[i] == '\n' && crlf && (i == 0 || file.data[i - 1] != '\r')) {
-                fl_alert("This file mixes line endings. Textembly keeps either LF or CRLF, not both.");
-                return false;
-            }
-            contents.push_back(file.data[i]);
+        if (!crlf) contents.assign(file.data, file.size);
+        else {
+            contents.reserve(file.size);
+            for (size_t i = 0; i < file.size; ++i)
+                if (file.data[i] != '\r') contents.push_back(file.data[i]);
         }
         document.text(contents.c_str());
         // After the text is in: wrapping an empty editor first would make
@@ -180,7 +141,6 @@ public:
         document.add_modify_callback(changed, this);
         editor->insert_position(0);
         update_title();
-        return true;
     }
 
     bool save() {
@@ -282,14 +242,20 @@ int main(int argc, char **argv) {
     else if (argc == 1) path = fl_file_chooser("Open a text file", "*", "");
     else { std::fputs("Usage: textembly [--] [FILE]\n", stderr); return 1; }
     if (!path) return argc == 1 ? 0 : 1;
+    static const char *const problem[] = {
+        nullptr,
+        "Could not open or read this file.",
+        "Textembly opens regular text files up to 64 MiB, without NUL bytes.",
+        "This file is not valid UTF-8. Textembly edits UTF-8 and ASCII text only.",
+        "This file mixes line endings. Textembly keeps either LF or CRLF, not both.",
+    };
     int result = core_open(path);
     if (result != 0) {
-        fl_alert(result == 2 ? "Textembly opens regular text files up to 64 MiB, without NUL bytes."
-                             : "Could not open or read this file.");
+        fl_alert("%s", problem[result]);
         return 1;
     }
     EditorWindow window(path);
-    if (!window.load()) return 1;
+    window.load();
     window.show();
     window.focus_text();
     return Fl::run();

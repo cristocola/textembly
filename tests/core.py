@@ -106,6 +106,28 @@ def verify(root):
 
     assert open_file(b"") == 1
     assert open_file(b"x" * 4096) == 1
+
+    text = root / "text.txt"
+    for content, expected in [
+            ("ascii, é, €, 𝄞\n".encode(), 0),
+            (b"caf\xe9\n", 3),                    # Latin-1, not UTF-8
+            (b"\xc0\xaf", 3),                     # overlong slash
+            (b"\xe0\x80\xaf", 3),                 # overlong, 3 bytes
+            (b"\xed\xa0\x80", 3),                 # surrogate U+D800
+            (b"\xf4\x90\x80\x80", 3),             # above U+10FFFF
+            (b"\xf5\x80\x80\x80", 3),
+            (b"ok \xe2\x82", 3),                  # cut off at the end
+            (b"\xe2\x28\xa1", 3),                 # bad continuation byte
+            (b"\x80", 3),
+            (b"one\r\ntwo\r\n", 0),
+            (b"one\r\ntwo\n", 4),                 # LF in a CRLF file
+            (b"one\ntwo\r\n", 4),                 # CRLF in an LF file
+            (b"one\rtwo\n", 4),                   # lone CR
+            (b"end\r", 4),
+            (b"\r\n", 0)]:
+        text.write_bytes(content)
+        assert open_file(text) == expected, content
+    assert open_file(text) == 0 and core.core_crlf() == 1 and loaded() == b"\r\n"
     assert not list(root.glob(".textembly-*")), "no temporary files left behind"
 
 

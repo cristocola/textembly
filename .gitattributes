@@ -1,0 +1,5 @@
+# Test, benchmark and release tooling stays out of GitHub's language count,
+# which then shows the program itself.
+tests/** linguist-vendored
+bench/** linguist-vendored
+release/** linguist-vendored

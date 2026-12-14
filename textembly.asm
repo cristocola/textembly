@@ -1,5 +1,5 @@
 ; Textembly's file core, x86-64 Linux, NASM syntax, System V AMD64 ABI.
-; The FLTK window (textembly.cpp) calls it to load and save one file.
+; The FLTK window (textembly.cpp) calls it to load, check and save one file.
 ; libc supplies the system calls. State is global: one document at a time.
 
 default rel
@@ -63,7 +63,8 @@ tmp_path: resb PATH_CAP
 section .text
 ; core_open(path) -> 0 when loaded (or absent, which starts a new file),
 ; 1 when it cannot be opened or read, 2 when it is not a regular file of at
-; most 64 MiB without NUL bytes. Each call starts a fresh document.
+; most 64 MiB without NUL bytes, 3 when it is not valid UTF-8, 4 when it mixes
+; LF and CRLF line endings. Each call starts a fresh document.
 core_open:
     ENTER
     mov qword [size], 0
@@ -228,9 +229,13 @@ load_file:
     cmp byte [rax-1], 13
     sete byte [prefer_crlf]
 .place:
+    call check_text
+    test eax, eax
+    jnz .return
     mov rax, [original+ST_SIZE]
     mov [size], rax
     xor eax, eax
+.return:
     RETURN
 .close_io:
     mov edi, [rbp-8]
@@ -244,6 +249,100 @@ load_file:
 .type:
     mov eax, 2
     RETURN
+
+; check_text() -> 0 when the loaded bytes are strict UTF-8 (no overlong forms,
+; surrogates or code points above U+10FFFF) with one kind of line ending:
+; LF, or CR LF when the first line ends in CR LF. 3 for bad UTF-8, 4 for mixed
+; line endings. One pass over the buffer.
+check_text:
+    lea rsi, [buffer]
+    mov rdi, rsi
+    add rdi, [original+ST_SIZE]     ; end of the text
+    movzx r8d, byte [prefer_crlf]
+.next:
+    cmp rsi, rdi
+    jae .ok
+    movzx eax, byte [rsi]
+    cmp al, 0x80
+    jae .multibyte
+    inc rsi
+    cmp al, 10
+    je .lf
+    cmp al, 13
+    jne .next
+    test r8d, r8d                   ; CR: only as CR LF in a CRLF file
+    jz .mixed
+    cmp rsi, rdi
+    jae .mixed
+    cmp byte [rsi], 10
+    jne .mixed
+    inc rsi                         ; the LF belongs to this pair
+    jmp .next
+.lf:
+    test r8d, r8d                   ; an LF without CR in a CRLF file
+    jnz .mixed
+    jmp .next
+.multibyte:
+    mov edx, 0x80                   ; range of the second byte: EDX to R9D
+    mov r9d, 0xbf
+    cmp al, 0xc2
+    jb .invalid
+    mov ecx, 2
+    cmp al, 0xdf
+    jbe .sequence
+    mov ecx, 3
+    cmp al, 0xef
+    ja .four
+    cmp al, 0xe0
+    jne .not_e0
+    mov edx, 0xa0                   ; overlong below U+0800
+.not_e0:
+    cmp al, 0xed
+    jne .sequence
+    mov r9d, 0x9f                   ; surrogates U+D800 to U+DFFF
+    jmp .sequence
+.four:
+    mov ecx, 4
+    cmp al, 0xf4
+    ja .invalid
+    jb .not_f4
+    mov r9d, 0x8f                   ; above U+10FFFF
+.not_f4:
+    cmp al, 0xf0
+    jne .sequence
+    mov edx, 0x90                   ; overlong below U+10000
+.sequence:
+    mov rax, rdi
+    sub rax, rsi
+    cmp rax, rcx
+    jb .invalid                     ; cut off at the end of the file
+    movzx eax, byte [rsi+1]
+    cmp eax, edx
+    jb .invalid
+    cmp eax, r9d
+    ja .invalid
+    mov r10d, 2
+.continuation:
+    cmp r10, rcx
+    jae .advance
+    movzx eax, byte [rsi+r10]
+    and eax, 0xc0
+    cmp eax, 0x80
+    jne .invalid
+    inc r10
+    jmp .continuation
+.advance:
+    add rsi, rcx
+    jmp .next
+.ok:
+    xor eax, eax
+    ret
+.invalid:
+    mov eax, 3
+    ret
+.mixed:
+    mov eax, 4
+    ret
 
 ; Compare device, inode, links, mode, size, modification and change times.
 ; Access time is intentionally excluded because our own reads can update it.
