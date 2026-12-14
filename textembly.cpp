@@ -20,7 +20,7 @@
 #include <string>
 #include <type_traits>
 
-static const char *const version = "0.3.0";
+static const char *const version = "0.3.1";
 
 struct FileData { const char *data; size_t size; };
 extern "C" int core_open(const char *);
