@@ -82,6 +82,10 @@ picker opens. File loading and saving go through the same assembly core as the
 terminal editor. The window opens ASCII and valid UTF-8 with LF or CRLF
 endings; use the terminal editor for anything else.
 
+Long lines wrap at the window's edge, between words where they can. Wrapping
+changes only the display, never the saved file. Files over 2 MiB are shown
+unwrapped, because wrapping them would slow every keystroke.
+
 On Wayland, FLTK's title-bar plugin (libdecor) would load GTK 3, so under KDE
 the window switches that plugin off and KWin draws the title bar.
 

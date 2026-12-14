@@ -63,6 +63,7 @@ class EditorWindow : public Fl_Window {
     bool modified = false;
     bool crlf = false;
     std::string title;
+    static constexpr size_t wrap_limit = 2 << 20;  // 2 MiB, see load()
 
     void update_title() {
         title = file_name + (modified ? " (unsaved)" : "") + " — Textembly";
@@ -122,6 +123,13 @@ public:
             contents.push_back(file.data[i]);
         }
         document.text(contents.c_str());
+        // Wrap long lines at the window's edge; only the display changes, never
+        // the saved bytes. Switched on after the text is in: on before, FLTK
+        // measures every character while the editor has no width yet. Wrapping
+        // costs FLTK a pass over the file on each edit and scroll, so bigger
+        // files stay unwrapped and typing in them stays instant.
+        if (contents.size() <= wrap_limit)
+            editor.wrap_mode(Fl_Text_Display::WRAP_AT_BOUNDS, 0);
         document.add_modify_callback(changed, this);
         editor.insert_position(0);
         update_title();
