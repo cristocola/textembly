@@ -73,38 +73,41 @@ path starts an empty file that the first save creates.
 | Ctrl+F | Go to the find box |
 | F3 or Enter | Select the next match. The search ignores case and continues from the top. |
 | Alt+Z | Wrap long lines at the window edge, or switch wrapping off |
+| Alt+D | Switch between a dark and a light window. The next start keeps the choice. |
 | Ctrl+Q | Close the window, with a question first if there are unsaved changes |
 | Escape | Return to the text |
 | Ctrl+Z | Undo |
 | Ctrl+X, Ctrl+C, Ctrl+V | Cut, copy and paste |
 
-The toolbar shows the first 5 as buttons with their keys. Files up to 4 MiB
-open with long lines wrapped. Larger files open unwrapped because FLTK
-measures the whole text again on each keystroke while wrapping. Alt+Z
-switches wrapping on for them as well.
+Long lines wrap at the window edge. Files over 4 MiB open unwrapped so that
+typing stays quick, and Alt+Z wraps them as well.
+
+**Changes from outside.** When another program saves the open file, the window
+shows the new text and keeps your place in it. If you have unsaved edits, they
+stay and the title says that the file changed on disk. Ctrl+S then offers to
+save your text as a copy or to overwrite the other version.
+
+**Read only files.** A file that you have no permission to change opens for
+reading and the title says so. Text in an older encoding such as Windows 1252
+opens the same way. You can search it and copy from it.
+
+**Line endings.** Textembly keeps the LF or CRLF line endings of a file. If a
+file mixes the two, the first save asks which one to use.
 
 ## Design
 
-**File core.** `textembly.asm` holds about 520 lines of x86-64 assembly that
-load, check and save the file. Textembly opens ASCII and UTF-8 text up to 64 MiB
-and keeps the file's LF or CRLF line endings. The core checks the encoding and
-the line endings in a single pass, which takes 4 ms for a 10 MB file. Other
-files open a dialog that names the problem, and the file stays as it is.
+The program has two parts. `textembly.asm` loads, checks and saves the file.
+`textembly.cpp` is the window, built with the FLTK toolkit.
 
-**Saving.** A save writes the text to a temporary file next to the original
-and syncs it to disk. A single atomic rename then puts it in place. After a crash
-the old version or the new one is complete on disk. Before the rename
-Textembly checks that the file on disk is still the one it opened. When
-another program has changed it, the save stops and that version stays. The
-saved file keeps its permission bits, and a new file gets mode `0600`.
-Symbolic links and files with several hard links stay untouched because a
-rename would split them from their other names.
+A save writes the text to a temporary file next to the original and syncs it
+to disk. A single atomic rename then puts it in place, so after a crash the
+old version or the new one is complete on disk. The saved file keeps its
+owner, group and permission bits. If a save fails, a dialog names the reason
+and offers to save a copy. Saving works the same way on USB sticks with FAT or
+exFAT and on NTFS drives.
 
-**Window.** `textembly.cpp` builds the window with FLTK 1.4, a small C++
-toolkit. The program is 35 KB and links directly to 4 shared libraries. The
-download from the Releases page has FLTK built in and is 1.2 MB. Under
-KDE on Wayland the title bar comes from KWin, which keeps GTK out of the
-process.
+Textembly opens UTF-8 text up to 64 MiB. A symbolic link opens the file it
+points to and stays a link.
 
 ## Build and test
 
@@ -116,27 +119,17 @@ process.
 
 ```sh
 make                 # builds ./textembly
-make check           # tests the assembly file core
-make check-window    # drives the real window in a private X server
+make check           # calls the assembly file core on real files
+make check-window    # types into the real window in private X servers
 make docker-check    # runs both in a clean Arch Linux container
-make release         # builds the release files in dist/ on Ubuntu 22.04
-make install-check   # installs the release on 7 distributions and runs it on Wayland
-make bench           # measures 8 editors and redraws the figures in docs/
+make release         # builds the release files in dist/
+make install-check   # runs the install command above on the distributions below
+make bench           # measures the editors and redraws the figures in docs/
 make install         # installs into ~/.local with an Open With entry
 ```
 
-`tests/core.py` calls the assembly core on real files. It covers line endings
-and permissions as well as races with other programs. `tests/window.py`
-starts the program in a private X server and types into it with xdotool. It
-checks the saved bytes and the dialogs. For wrapping it reads the pixels on
-screen. `bench/run.py` measures the editors and `bench/charts.py` draws the
-figures.
-
-`tests/install-check.sh` runs the install command from this README in a clean
-container. It opens files through `xdg-open` and `gio open` and checks that
-Textembly shows them. A damaged download has to stop the install.
-`tests/wayland-check.sh` runs the release in Sway and in Weston. Weston leaves
-the title bar to the program as GNOME does.
+`make install-check` also opens files from the applications menu and through
+the default app. It then runs the release on Wayland in Sway and in Weston.
 
 | Distribution | Versions in `make install-check` |
 | --- | --- |
