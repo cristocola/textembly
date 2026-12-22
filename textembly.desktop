@@ -8,3 +8,4 @@ Icon=accessories-text-editor
 Terminal=false
 Categories=Utility;TextEditor;
 MimeType=text/plain;text/markdown;
+StartupWMClass=textembly

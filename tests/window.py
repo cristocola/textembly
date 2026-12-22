@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Drives the Textembly window in a private X server (Xvfb) with xdotool.
+"""Drives the Textembly window with xdotool.
+
+Usage: window.py TEXTEMBLY [CHECK...]
 
 Each check opens the real program on a real file, types like a person, and
-then looks at the saved bytes, the process, or the pixels on screen. The X
-server is private and the session bus is unset, so nothing here can reach
-the desktop the tests are started from.
+then looks at the saved bytes, the process, or the pixels on screen. The
+checks run side by side, each in a process with an X server (Xvfb) and a home
+folder of its own. The session bus is unset, so nothing here can reach the
+desktop the tests are started from.
 """
+import concurrent.futures
 import os
 import subprocess
 import sys
@@ -34,50 +38,74 @@ def visible_windows():
     return set(xdotool("search", "--onlyvisible", "--class", ""))
 
 
-def ink(window, x, y, width, height):
-    """True when the area holds dark pixels, that is, drawn text."""
-    mean = subprocess.run(
+def brightness(window, x, y, width, height):
+    """The mean of an area, from 0 for black to 1 for white."""
+    return float(subprocess.run(
         ["import", "-window", window, "-crop", f"{width}x{height}+{x}+{y}",
          "-colorspace", "gray", "-format", "%[fx:mean]", "info:"],
-        capture_output=True, text=True, env=ENV, check=True).stdout
-    return float(mean) < 0.99
+        capture_output=True, text=True, env=ENV, check=True).stdout)
+
+
+def ink(window, x, y, width, height):
+    """True when a white area holds dark pixels, that is, drawn text."""
+    return brightness(window, x, y, width, height) < 0.99
 
 
 class Window:
-    def __init__(self, path):
+    """The program started on one path, or with the arguments given."""
+
+    def __init__(self, path=None, arguments=None):
         self.before = visible_windows()
-        self.proc = subprocess.Popen([PROGRAM, "--", str(path)], env=ENV,
+        self.proc = subprocess.Popen([PROGRAM, *(arguments or ["--", str(path)])], env=ENV,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        found = set()
-        wait_until(lambda: found.update(visible_windows() - self.before) or found, "the window")
-        self.id = found.pop()
-        time.sleep(0.2)  # the first frame
+        self.id = self.new_window("the window")
         self.focus()
+
+    def new_window(self, what, known=()):
+        found = set()
+        wait_until(lambda: found.update(visible_windows() - self.before - set(known)) or found, what)
+        time.sleep(0.3)  # its first frame
+        return found.pop()
 
     def focus(self):
         """Give the window the keyboard, as a desktop does for a new window."""
         xdotool("windowfocus", "--sync", self.id)
 
     def key(self, *keys):
-        xdotool("key", "--window", self.id, "--delay", "30", *keys)
+        xdotool("key", "--delay", "30", *keys)
         time.sleep(0.1)
 
     def type(self, text):
-        xdotool("type", "--window", self.id, "--delay", "20", text)
+        xdotool("type", "--delay", "20", text)
         time.sleep(0.1)
 
     def title(self):
         return " ".join(xdotool("getwindowname", self.id))
 
+    def shows(self, *words):
+        """Waits for the title to say all of the words."""
+        wait_until(lambda: all(word in self.title() for word in words), f"{words} in the title")
+
     def dialog(self):
         """The id of the open dialog, focused as a desktop would focus it."""
-        found = set()
-        ours = lambda: visible_windows() - self.before - {self.id}
-        wait_until(lambda: found.update(ours()) or found, "a dialog")
-        dialog = found.pop()
-        time.sleep(0.3)  # its first frame
+        dialog = self.new_window("a dialog", known=[self.id])
         xdotool("windowfocus", "--sync", dialog)
         return dialog
+
+    def answer(self, *keys):
+        """Answers the open dialog. Return takes its default button, Escape
+        cancels, and Tab moves from the default to the button on its left."""
+        dialog = self.dialog()
+        xdotool("key", "--delay", "30", *keys)
+        wait_until(lambda: dialog not in visible_windows(), "the dialog to close")
+
+    def choose_file(self, path):
+        """Types a path into the open file picker."""
+        picker = self.dialog()
+        xdotool("key", "ctrl+a")
+        xdotool("type", "--delay", "20", str(path))
+        xdotool("key", "Return")
+        wait_until(lambda: picker not in visible_windows(), "the file picker to close")
 
     def alive(self):
         time.sleep(0.3)
@@ -189,6 +217,195 @@ def check_wrap(root):
         wait_until(lambda: ink(window.id, *below_first_row), "Alt+Z to wrap a big file")
 
 
+def check_menu_start(root):
+    """The menu entry runs "textembly --" when it has no file to open."""
+    path = root / "picked.txt"
+    path.write_bytes(b"from the menu\n")
+    with Window(arguments=["--"]) as window:
+        window.id = None
+        window.choose_file(path)
+        window.id = window.new_window("the text window")
+        window.focus()
+        window.shows("picked.txt")
+        window.type("x ")
+        window.key("ctrl+s")
+        wait_until(lambda: path.read_bytes() == b"x from the menu\n", "the save to the picked file")
+    assert not Path("--").exists()
+
+
+def check_cannot_open(root):
+    for path in [root / "no such folder" / "x.txt", root]:
+        with Window(path) as window:
+            xdotool("key", "Return")  # the only window is the alert
+            assert window.exit_code() == 1
+    assert subprocess.run([PROGRAM, "--wrong"], env=ENV, stderr=subprocess.DEVNULL).returncode == 1
+
+
+def check_read_only(root):
+    latin1 = root / "latin1.txt"
+    latin1.write_bytes(b"caf\xe9\n")
+    protected = root / "protected.txt"
+    protected.write_bytes(b"keep\n")
+    protected.chmod(0o444)
+    copy = root / "copy.txt"
+    for path, note in [(protected, "(read-only)"), (latin1, "(read-only: not UTF-8)")]:
+        content = path.read_bytes()
+        with Window(path) as window:
+            window.shows(note)
+            window.type("no")
+            window.key("ctrl+a", "ctrl+c", "ctrl+v", "BackSpace", "ctrl+s")
+            window.shows(note)
+            # What was copied arrives in another window, as UTF-8.
+            with Window(copy) as other:
+                other.key("ctrl+a", "ctrl+v", "ctrl+s")
+                wait_until(lambda: copy.exists() and copy.read_bytes() == content.decode("latin1").encode(),
+                           "the copied text")
+            window.focus()
+            window.key("ctrl+q")
+            assert window.exit_code() == 0
+        assert path.read_bytes() == content
+
+
+def check_mixed_line_endings(root):
+    path = root / "mixed.txt"
+    for keys, expected in [(["Return"], b"xone\ntwo\nthree\n"),
+                           (["Tab", "Tab", "space"], b"xone\r\ntwo\r\nthree\r\n")]:
+        path.write_bytes(b"one\r\ntwo\nthree\r\n")
+        with Window(path) as window:
+            window.type("x")
+            window.key("ctrl+s")
+            window.answer("Escape")
+            window.focus()
+            assert path.read_bytes() == b"one\r\ntwo\nthree\r\n", "Cancel saves nothing"
+            window.key("ctrl+s")
+            window.answer(*keys)
+            wait_until(lambda: path.read_bytes() == expected, "the chosen line endings")
+            window.focus()
+            window.type("y")
+            window.key("ctrl+s")  # asked once
+            wait_until(lambda: path.read_bytes() == expected.replace(b"x", b"xy"), "the second save")
+
+
+def check_changed_on_disk(root):
+    path, copy = root / "notes.txt", root / "copy.txt"
+    path.write_bytes(b"old\n")
+    copy.write_bytes(b"already here\n")
+    with Window(path) as window:
+        window.type("mine ")
+        path.write_bytes(b"theirs\n")
+        window.shows("unsaved, changed on disk")
+        window.key("ctrl+s")
+        window.answer("Escape")
+        assert path.read_bytes() == b"theirs\n", "Cancel keeps the version on disk"
+
+        window.focus()
+        window.key("ctrl+s")
+        window.answer("Return")                 # Save a copy
+        window.choose_file(copy)
+        window.answer("Escape")                 # it exists: do not replace it
+        window.answer("Escape")                 # back at the first question
+        assert copy.read_bytes() == b"already here\n"
+
+        window.focus()
+        window.shows("notes.txt", "unsaved")
+        window.key("ctrl+s")
+        window.answer("Return")
+        window.choose_file(copy)
+        window.answer("Return", "Return", "space")  # Enter does nothing; then Replace it
+        wait_until(lambda: copy.read_bytes() == b"mine old\n", "the copy")
+        assert path.read_bytes() == b"theirs\n"
+        window.shows("copy.txt")
+        window.focus()
+        window.type("still ")
+        window.key("ctrl+s")                    # the window now edits the copy
+        wait_until(lambda: copy.read_bytes() == b"mine still old\n", "a save to the copy")
+
+    # Enter held down goes through both dialogs and still overwrites nothing.
+    path.write_bytes(b"old\n")
+    proposed = root / "notes-copy.txt"
+    proposed.write_bytes(b"an earlier copy\n")
+    with Window(path) as window:
+        window.type("mine ")
+        path.write_bytes(b"theirs\n")
+        window.key("ctrl+s")
+        window.dialog()
+        xdotool("keydown", "Return")
+        time.sleep(2)
+        xdotool("keyup", "Return")
+        assert path.read_bytes() == b"theirs\n"
+        assert proposed.read_bytes() == b"an earlier copy\n"
+
+    path.write_bytes(b"old\n")
+    with Window(path) as window:
+        window.type("mine ")
+        path.write_bytes(b"theirs\n")
+        window.key("ctrl+s")
+        window.answer("Tab", "Tab", "space")    # Overwrite
+        wait_until(lambda: path.read_bytes() == b"mine old\n", "the overwrite")
+        window.focus()
+        window.type("again ")
+        window.key("ctrl+s")
+        wait_until(lambda: path.read_bytes() == b"mine again old\n", "the next plain save")
+
+
+def check_refresh(root):
+    path = root / "live.txt"
+    lines = [f"line {number}\n" for number in range(300)]
+    path.write_text("".join(lines))
+    with Window(path) as window:
+        window.key("ctrl+End", "Up", "Up")
+        shown = (10, 45, 400, 500)
+        before = brightness(window.id, *shown)
+        lines[0] = "LINE 0\n"
+        path.write_text("".join(lines))         # written in place
+        time.sleep(0.6)
+        assert "(" not in window.title()
+        assert brightness(window.id, *shown) == before, "the refresh keeps the place in the text"
+        window.type("X")
+        window.key("ctrl+s")
+        lines[298] = "X" + lines[298]
+        wait_until(lambda: path.read_text() == "".join(lines), "the new version with the edit")
+
+        lines[1] = "LINE 1\n"
+        other = root / "other.txt"
+        other.write_text("".join(lines))
+        other.replace(path)                     # a new file in place of the old
+        time.sleep(0.6)
+        window.type("Y")
+        window.key("ctrl+s")
+        lines[298] = "XY" + lines[298][1:]
+        wait_until(lambda: path.read_text() == "".join(lines), "the replaced file with the edit")
+
+        path.write_bytes(b"\0")                 # not text: keep showing the last text
+        window.shows("changed on disk")
+        window.type("Z")
+        window.key("ctrl+s")
+        window.answer("Escape")
+        assert path.read_bytes() == b"\0", "nothing is saved over it without a question"
+
+
+def check_dark(root):
+    path = root / "dark.txt"
+    path.write_bytes(b"text\n")
+    remembered = Path(ENV["XDG_CONFIG_HOME"]) / "textembly" / "dark"
+    text_area = (100, 200, 300, 200)
+    with Window(path) as window:
+        assert brightness(window.id, *text_area) > 0.95 and not remembered.exists()
+        window.key("alt+d")
+        wait_until(lambda: brightness(window.id, *text_area) < 0.2, "Alt+D to turn dark")
+        assert remembered.exists() and "unsaved" not in window.title()
+    with Window(path) as window:
+        assert brightness(window.id, *text_area) < 0.2, "the next start is dark"
+        window.key("alt+d")
+        wait_until(lambda: brightness(window.id, *text_area) > 0.95, "Alt+D to turn light")
+        assert not remembered.exists()
+
+
+def check_window_class(root):
+    with Window(root / "class.txt") as window:
+        assert window.id in xdotool("search", "--classname", "^textembly$"), "the name of the menu entry"
+
+
 def check_quit_asks_first(root):
     path = root / "unsaved.txt"
     path.write_bytes(b"keep\n")
@@ -199,7 +416,7 @@ def check_quit_asks_first(root):
         window.key("ctrl+q")
         question = window.dialog()
         assert window.alive()
-        xdotool("key", "--window", question, "Escape")  # Cancel
+        xdotool("key", "Escape")  # Cancel
         wait_until(lambda: question not in visible_windows(), "Escape to cancel")
         window.focus()
         assert window.alive()
@@ -207,17 +424,6 @@ def check_quit_asks_first(root):
         window.key("ctrl+s", "ctrl+q")
         assert window.exit_code() == 0
         assert path.read_bytes() == b"xkeep\n"
-
-
-def check_refuses_invalid_text(root):
-    path = root / "latin1.txt"
-    path.write_bytes(b"caf\xe9\n")
-    with Window(path) as window:
-        alert = window.id  # the only window is the alert
-        time.sleep(0.3)
-        xdotool("key", "--window", alert, "Return")
-        assert window.exit_code() == 1
-    assert path.read_bytes() == b"caf\xe9\n"
 
 
 def start_x_server():
@@ -236,24 +442,40 @@ def start_x_server():
     return server, ":" + number.decode().strip()
 
 
-with tempfile.TemporaryDirectory() as directory:
-    root = Path(directory)
-    home = root / "home"
-    home.mkdir()
-    server, display = start_x_server()
-    ENV = {key: value for key, value in os.environ.items()
-           if key not in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP")}
-    ENV.update(DISPLAY=display, FLTK_BACKEND="x11", HOME=str(home),
-               XDG_CONFIG_HOME=str(home / ".config"))
-    try:
-        for check in [check_type_and_save, check_crlf_kept, check_new_file, check_find,
-                      check_find_wraps_around, check_shortcuts_from_find_box, check_wrap,
-                      check_quit_asks_first, check_refuses_invalid_text]:
-            folder = root / check.__name__
-            folder.mkdir()
-            check(folder)
-            print(f"ok  {check.__name__}")
-    finally:
-        server.terminate()
-        server.wait()
+def run(check):
+    """One check, in this process."""
+    global ENV
+    with tempfile.TemporaryDirectory() as directory:
+        home, files = Path(directory, "home"), Path(directory, "files")
+        home.mkdir()
+        files.mkdir()
+        os.chdir(files)
+        server, display = start_x_server()
+        ENV = {key: value for key, value in os.environ.items()
+               if key not in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP")}
+        ENV.update(DISPLAY=display, FLTK_BACKEND="x11", HOME=str(home),
+                   XDG_CONFIG_HOME=str(home / ".config"))
+        try:
+            check(files)
+        finally:
+            server.terminate()
+            server.wait()
+
+
+def run_apart(name):
+    return name, subprocess.run([sys.executable, __file__, PROGRAM, name], capture_output=True, text=True)
+
+
+names = [name for name in dir() if name.startswith("check_")]
+if len(sys.argv) == 3:
+    run(globals()[sys.argv[2]])
+    sys.exit()
+failed = False
+with concurrent.futures.ThreadPoolExecutor(min(8, os.cpu_count())) as pool:
+    for name, result in pool.map(run_apart, sys.argv[2:] or names):
+        failed |= result.returncode != 0
+        print("FAIL" if result.returncode else "ok  ", name)
+        print(result.stderr, end="")
+if failed:
+    sys.exit("Textembly window tests failed")
 print("Textembly window tests passed")
