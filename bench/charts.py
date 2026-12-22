@@ -96,7 +96,8 @@ def open_time():
     top = heading(fig, "Time to open a file",
                   f"Textembly opens a 10 MB file in {seconds('Textembly', '10 MB') * 1000:.0f} ms. "
                   f"{nxt} is next with {seconds(nxt, '10 MB') * 1000:.0f} ms.",
-                  f"From launch to the last drawing in the window. Median of {DATA['runs']} launches.")
+                  f"From launch to the last drawing in the window. Median of {DATA['runs']} launches, "
+                  f"or of {DATA['fast_runs']} where a launch takes less than {DATA['fast_seconds']} s.")
     footer(fig)
     fig.subplots_adjust(left=0.2, right=0.99, top=top, bottom=0.1, wspace=0.06, hspace=0.22)
     fig.savefig(DIR / "bench-open.png", facecolor="white")
@@ -134,9 +135,9 @@ def preview():
     ax.tick_params(axis="y", labelsize=14.5)
 
     shot = plt.imread(DIR / "screenshot.png")
-    height = 0.92
-    width = height * 640 / 1280 * shot.shape[1] / shot.shape[0]
-    ax = fig.add_axes([0.985 - width, 0.04, width, height])
+    width = 0.537
+    height = width * 1280 / 640 * shot.shape[0] / shot.shape[1]
+    ax = fig.add_axes([0.985 - width, (1 - height) / 2, width, height])
     ax.imshow(shot, interpolation="lanczos")
     ax.set_xticks([])
     ax.set_yticks([])

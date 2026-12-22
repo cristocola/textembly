@@ -33,11 +33,13 @@ TEXTEMBLY = os.path.abspath(sys.argv[1])
 OUT = Path(sys.argv[2])
 SIZES = [("10 KB", 10_000), ("1 MB", 1_000_000), ("10 MB", 10_000_000), ("50 MB", 50_000_000)]
 RUNS = 5
+FAST = 0.3         # seconds; a median below this gets FAST_RUNS launches, because
+FAST_RUNS = 25     # short times depend more on which processor core a launch gets
 QUIET = 1.0        # seconds without drawing that count as done
 LIMIT = 30         # seconds before a launch counts as not opened
 MIN_AREA = 2000    # square pixels; less (a blinking cursor) is not drawing
 if os.environ.get("BENCH_QUICK"):  # a short run to check the harness itself
-    SIZES, RUNS = SIZES[:2], 1
+    SIZES, RUNS, FAST_RUNS = SIZES[:2], 1, 2
 
 EDITORS = {  # name: (command, packages, extra environment)
     "Textembly": ([TEXTEMBLY, "--"], ["fltk"], {}),
@@ -258,8 +260,8 @@ def warm_up(screen, editor, command, home, path):
 
 
 def measure_open(screen, editor, command, home, path):
-    times, memory = [], []
-    for _ in range(RUNS):
+    times, memory, ok = [], [], True
+    while len(times) < RUNS or len(times) < FAST_RUNS and statistics.median(times) < FAST:
         session = Session(editor, home)
         screen.drain()
         start = time.monotonic()
@@ -272,7 +274,7 @@ def measure_open(screen, editor, command, home, path):
         session.close()
         if not ok:
             break  # an editor that cannot open this file will not on a retry
-    return {"runs": times, "failed": RUNS - len(times),
+    return {"runs": times, "failed": 0 if ok else 1,
             "seconds": statistics.median(times) if times else None,
             "memory_mib": statistics.median(memory) if memory else None}
 
@@ -334,7 +336,7 @@ Saturday: build the trellis and plant the first row of beans. Sunday: mulch the 
 
 
 def screenshot(screen, folder):
-    """Textembly at twice the normal scale in a 700 x 600 window."""
+    """Textembly at twice the normal scale in an 860 x 600 window."""
     path = folder / "garden.md"
     path.write_text(SAMPLE)
     session = Session("Textembly", folder / "shot-home")
@@ -343,7 +345,7 @@ def screenshot(screen, folder):
     session.launch([TEXTEMBLY, "--", str(path)])
     screen.settle(time.monotonic())
     window = screen.windows()[0]
-    window.configure(width=1400, height=1200)
+    window.configure(width=1720, height=1200)
     screen.d.sync()
     screen.settle(time.monotonic())
     subprocess.run(["import", "-window", str(window.id), str(OUT / "screenshot.png")], check=True)
@@ -362,8 +364,8 @@ def main():
         files[label].write_text(text_of_size(size))
     homes = work / "homes"
     (work / "shot-home").mkdir()
-    results = {"date": time.strftime("%Y-%m-%d"), "runs": RUNS, "quiet_seconds": QUIET,
-               "limit_seconds": LIMIT,
+    results = {"date": time.strftime("%Y-%m-%d"), "runs": RUNS, "fast_runs": FAST_RUNS,
+               "fast_seconds": FAST, "quiet_seconds": QUIET, "limit_seconds": LIMIT,
                "cpu": " ".join(re.sub(r"\((R|TM)\)|\bCPU\b|@.*", "", next(
                    l.split(":", 1)[1] for l in open("/proc/cpuinfo") if l.startswith("model name"))).split()),
                "versions": {}, "open": {}, "disk_mib": {}}

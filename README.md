@@ -2,7 +2,7 @@
 
 Textembly is a blazing fast plain text editor for Linux. Its file core is
 written in x86-64 assembly so that a file opens as quickly as possible. A
-10 MB file is on screen in 65 ms, about 4 times faster than with the next
+10 MB file is on screen in 54 ms, about 5 times faster than with the next
 editor in the benchmark below.
 
 It is made for the everyday work of looking through folders. You open a text
@@ -21,9 +21,10 @@ Textembly shows the text exactly as it is stored in the file.
 
 *Figure 2. Memory with a 1 MB file open, and disk space with dependencies.*
 
-Each editor opened 4 files between 10 KB and 50 MB, 5 times each. Each
-launch started a new process in a clean Arch Linux container with its own X
-server (Xvfb). The time runs from the launch to the last drawing in the
+Each editor opened 4 files between 10 KB and 50 MB, 5 times each. Where a
+launch takes less than 0.3 s it ran 25 times, because short times vary more.
+Each launch started a new process in a clean Arch Linux container with its own
+X server (Xvfb). The time runs from the launch to the last drawing in the
 window. A second without further drawing confirms that the editor is ready.
 A desktop compositor adds a few milliseconds to each window. `make bench`
 repeats the measurement on your machine.
