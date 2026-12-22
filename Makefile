@@ -1,7 +1,10 @@
 NASM ?= nasm
 NASMFLAGS = -f elf64 -Wall -Werror -w-reloc-rel-dword -g -F dwarf
-CXXFLAGS ?= -O2
+CXXFLAGS ?= -Os
 FLTK_CONFIG ?= fltk-config
+# Only where the headers are: fltk-config also lists the flags FLTK itself was
+# built with, which would override ours.
+FLTK_CXXFLAGS = $(filter -I% -D%,$(shell $(FLTK_CONFIG) --cxxflags))
 FLTK_LIBS ?= $$($(FLTK_CONFIG) --ldflags)
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
@@ -15,8 +18,7 @@ textembly.o: textembly.asm
 	$(NASM) $(NASMFLAGS) -o $@ $<
 
 textembly: textembly.cpp textembly.o
-	$(CXX) -std=c++17 $(CXXFLAGS) -Wall -Wextra -Wl,--as-needed $(LDFLAGS) -o $@ $^ \
-		$$($(FLTK_CONFIG) --cxxflags) $(FLTK_LIBS)
+	$(CXX) -std=c++17 $(CXXFLAGS) -Wall -Wextra $(FLTK_CXXFLAGS) -Wl,--as-needed $(LDFLAGS) -o $@ $^ $(FLTK_LIBS)
 
 # The file core as a shared library, so tests/core.py can call it directly.
 textembly-core.so: textembly.o
@@ -44,19 +46,10 @@ release:
 	cd dist && sha256sum textembly textembly.desktop install.sh > SHA256SUMS
 
 # Installs dist/ with install.sh on each distribution in $(DISTROS) and opens
-# a file through the desktop's default app. Then runs the program on Wayland
-# in Sway and in Weston.
+# files through the desktop's menu entry and default app. Then runs the program
+# on Wayland in Sway and in Weston.
 install-check: release
-	@for base in $(DISTROS); do \
-		image=textembly-distro:$$(echo "$$base" | tr ':/' '--'); \
-		docker build -q --build-arg BASE="$$base" -t "$$image" -f tests/distro.Dockerfile tests >/dev/null || exit 1; \
-		docker run --rm --init --network none -v "$(CURDIR)/dist":/dist:ro -v "$(CURDIR)/tests":/tests:ro \
-			"$$image" sh /tests/install-check.sh || exit 1; \
-	done
-	@docker build -q --build-arg BASE=debian:13 --build-arg EXTRA="sway weston grim" \
-		-t textembly-distro:wayland -f tests/distro.Dockerfile tests >/dev/null
-	@docker run --rm --init --network none -v "$(CURDIR)/dist":/dist:ro -v "$(CURDIR)/tests":/tests:ro \
-		textembly-distro:wayland sh /tests/wayland-check.sh
+	@printf '%s\n' $(DISTROS) wayland | xargs -P 8 -n 1 sh tests/distro-check.sh
 
 # Times Textembly against other editors opening one file, in a clean
 # container, and redraws the figures in docs/.

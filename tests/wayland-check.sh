@@ -38,6 +38,8 @@ export WAYLAND_DISPLAY=wayland-1
 run_on sway wayland-1
 swaymsg -s "$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock)" -t get_tree | grep -q '"name": "sway.txt — Textembly"' ||
     fail "sway lists no Textembly window"
+swaymsg -s "$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock)" -t get_tree | grep -q '"app_id": "textembly"' ||
+    fail "the window does not carry the name of its menu entry"
 kill "$pid"
 pass "Sway shows the window with its own title bar"
 

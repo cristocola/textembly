@@ -80,6 +80,14 @@ open_with xdg-open 'notes with spaces.md'
 open_with xdg-open plain.txt
 open_with 'gio open' plain.txt
 
+# From the applications menu there is no file: the file picker opens.
+gio launch .local/share/applications/textembly.desktop > menu.log 2>&1 &
+window=$(timeout 10 xdotool search --sync --name '^Open a text file$' | head -n 1)
+[ -n "$window" ] || fail "the menu entry shows no file picker: $(cat menu.log)"
+kill "$(xdotool getwindowpid "$window")"
+[ ! -e -- ] || fail "the menu entry made a file named --"
+pass "the menu entry without a file opens the file picker"
+
 TEXTEMBLY_BASE_URL=http://127.0.0.1:8000 sh -c "$(download http://127.0.0.1:8000/install.sh)" \
     > again.log 2>&1 < /dev/null || fail "second install: $(cat again.log)"
 [ "$(xdg-mime query default text/plain)" = textembly.desktop ] || fail "the second install changed the default"

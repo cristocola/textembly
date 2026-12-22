@@ -1,4 +1,4 @@
-# A clean Arch Linux with Textembly's build tools and six other editors, for
+# A clean Arch Linux with Textembly's build tools and seven other editors, for
 # `make bench`. Everything runs in its own Xvfb; nothing reaches the desktop.
 FROM archlinux:base-devel
 LABEL textembly-bench=1

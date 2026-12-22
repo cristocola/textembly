@@ -1,4 +1,4 @@
-# Builds the release program for any Linux distribution with glibc 2.35 or
+# Builds the release program for any Linux distribution with glibc 2.34 or
 # newer. FLTK 1.4 and the C++ runtime are linked in, because most
 # distributions ship only FLTK 1.3. `make release` writes dist/textembly.
 FROM ubuntu:22.04

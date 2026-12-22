@@ -3,3 +3,6 @@
 tests/** linguist-vendored
 bench/** linguist-vendored
 release/** linguist-vendored
+# The source archive of a release holds what builds and tests the program.
+/bench export-ignore
+/docs export-ignore
