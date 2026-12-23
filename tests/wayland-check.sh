@@ -49,3 +49,73 @@ wait_socket wl-nested
 sleep 1
 run_on weston wl-nested
 pass "Weston shows the window with the title bar Textembly draws"
+
+# Last, on Sway: copy and paste, with another program writing the clipboard
+# while Textembly keeps the keyboard. A compositor refuses a request that
+# carries an old serial.
+export WAYLAND_DISPLAY=wayland-1
+# Headless Sway has a keyboard only while wtype runs, and a window that gets
+# one anew gets a fresh serial with it, which would hide the fault. So one
+# wtype stays for the whole test.
+wtype -s 600000 &
+sleep 0.5
+clip() { timeout 3 wl-paste -n 2>/dev/null || true; }
+# One key for each run of wtype: it numbers the keys of a run from 9, and FLTK
+# takes the key codes 10 to 19 for the digit keys.
+press() { wtype "$@"; sleep 0.4; }
+ctrl() { press -M ctrl -k "$1" -m ctrl; }
+ctrl_shift() { press -M ctrl -M shift -k "$1" -m shift -m ctrl; }
+other() { wl-copy 'another program'; sleep 0.4; }
+expect() {
+    [ "$(clip)" = "$1" ] && return
+    gone=
+    kill -0 "$pid" 2>/dev/null || gone=", and the program is gone: $(tail -n 3 /tmp/clip.log)"
+    fail "$2: the clipboard holds '$(clip | head -c 60)'$gone"
+}
+open_text() {
+    /dist/textembly /tmp/clip.txt > /tmp/clip.log 2>&1 &
+    pid=$!
+    sleep 2
+}
+printf 'alpha' > /tmp/clip.txt
+open_text
+ctrl a
+other; ctrl c; expect alpha "Ctrl+C"
+other; ctrl_shift c; expect alpha "Shift+Ctrl+C"
+other; ctrl Insert; expect alpha "Ctrl+Insert"
+other; ctrl x; expect alpha "Ctrl+X"
+ctrl z
+ctrl f; press 'lph'; press -k Return
+other; ctrl c; expect lph "Ctrl+C in the find box"
+press -k Escape
+wl-copy 'from another program'; sleep 0.4
+ctrl a; ctrl_shift v; ctrl s
+[ "$(cat /tmp/clip.txt)" = 'from another program' ] || fail "Shift+Ctrl+V: the file holds '$(cat /tmp/clip.txt)'"
+kill "$pid"
+pass "copy, cut and paste work after another program has used the clipboard"
+
+# The keyboard of the last wtype is gone, so the next window opens with no
+# keyboard in use. Its first copy then reads a large file.
+head -c 3000000 /dev/zero | tr '\0' a > /tmp/clip.txt
+open_text
+kill -0 "$pid" 2>/dev/null || fail "a window opened with no keyboard in use: $(tail -n 3 /tmp/clip.log)"
+pass "a window opens while no keyboard is in use"
+
+# A reader may stop early. That sends a signal that must not end the program.
+ctrl a; ctrl c
+# A file of this size keeps the window busy for a moment before the copy is out.
+size=0
+for _ in $(seq 20); do
+    size=$(clip | wc -c)
+    [ "$size" = 3000000 ] && break
+    sleep 0.5
+done
+[ "$size" = 3000000 ] || fail "Ctrl+C on a large file: the clipboard holds $size bytes"
+timeout 5 wl-paste -n 2>/dev/null | head -c 10 >/dev/null || true
+sleep 1
+kill -0 "$pid" 2>/dev/null || {
+    wait "$pid" && status=0 || status=$?
+    fail "a reader that stopped early ended the program (status $status): $(tail -n 3 /tmp/clip.log)"
+}
+kill "$pid"
+pass "a reader that stops early does no harm"

@@ -56,7 +56,7 @@ class Window:
 
     def __init__(self, path=None, arguments=None):
         self.before = visible_windows()
-        self.proc = subprocess.Popen([PROGRAM, *(arguments or ["--", str(path)])], env=ENV,
+        self.proc = subprocess.Popen([PROGRAM, *(["--", str(path)] if arguments is None else arguments)], env=ENV,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.id = self.new_window("the window")
         self.focus()
@@ -194,6 +194,36 @@ def check_shortcuts_from_find_box(root):
         assert window.exit_code() == 0
 
 
+def check_copy_keys(root):
+    path, copy = root / "notes.txt", root / "copy.txt"
+    path.write_bytes(b"alpha beta\n")
+    with Window(path) as window, Window(copy) as other:
+        window.focus()
+        window.key("ctrl+a", "ctrl+shift+c")
+        other.focus()
+        other.key("ctrl+shift+v", "ctrl+s")
+        wait_until(lambda: copy.exists() and copy.read_bytes() == b"alpha beta\n", "Ctrl+Shift+C and V")
+
+
+def check_copy_menu(root):
+    """Right-click on the empty part of the window, then Copy: it takes what was
+    selected before."""
+    path = root / "notes.txt"
+    path.write_bytes(b"alpha beta\n")
+    with Window(path) as window:
+        window.key("ctrl+a")
+        xdotool("mousemove", "--window", window.id, "300", "200", "click", "3")
+        menu = window.new_window("the menu", known=[window.id])
+        size = dict(line.split("=") for line in xdotool("getwindowgeometry", "--shell", menu))
+        # Copy is the middle one of the three entries.
+        xdotool("mousemove", "--window", menu, str(int(size["WIDTH"]) // 2),
+                str(int(size["HEIGHT"]) // 2))
+        xdotool("click", "1")
+        wait_until(lambda: menu not in visible_windows(), "the menu to close")
+        window.key("ctrl+End", "ctrl+v", "ctrl+s")
+        wait_until(lambda: path.read_bytes() == b"alpha beta\n" * 2, "the copied text, pasted")
+
+
 def check_wrap(root):
     line = " ".join(["word"] * 600)
     small = root / "long line.txt"
@@ -217,20 +247,63 @@ def check_wrap(root):
         wait_until(lambda: ink(window.id, *below_first_row), "Alt+Z to wrap a big file")
 
 
-def check_menu_start(root):
-    """The menu entry runs "textembly --" when it has no file to open."""
-    path = root / "picked.txt"
-    path.write_bytes(b"from the menu\n")
+def check_start_empty(root):
+    """Without a file, as from the applications menu: an empty page that takes
+    text at once. The first save asks for a name."""
+    taken, path = root / "taken.txt", root / "first.txt"
+    taken.write_bytes(b"do not lose this\n")
     with Window(arguments=["--"]) as window:
-        window.id = None
-        window.choose_file(path)
-        window.id = window.new_window("the text window")
-        window.focus()
-        window.shows("picked.txt")
-        window.type("x ")
+        window.shows("Untitled")
+        window.type("hello")
+        window.shows("Untitled", "unsaved")
         window.key("ctrl+s")
-        wait_until(lambda: path.read_bytes() == b"x from the menu\n", "the save to the picked file")
-    assert not Path("--").exists()
+        window.choose_file(taken)
+        window.answer("Return", "Escape")       # it exists: Enter does not replace it
+        assert taken.read_bytes() == b"do not lose this\n"
+        window.answer("Return")                 # Choose another name
+        window.choose_file(path)
+        wait_until(lambda: path.exists() and path.read_bytes() == b"hello", "the first save")
+        window.shows("first.txt")
+        window.focus()
+        window.key("ctrl+End")
+        window.type(" again")
+        window.key("ctrl+s")                    # now it has a name
+        wait_until(lambda: path.read_bytes() == b"hello again", "the second save")
+        window.key("ctrl+q")
+        assert window.exit_code() == 0
+
+
+def check_close_untitled(root):
+    """Enter saves in the question about unsaved text, and Escape stays."""
+    path = root / "kept.txt"
+    with Window(arguments=[]) as window:
+        window.key("ctrl+q")
+        assert window.exit_code() == 0, "an empty page closes without a question"
+    with Window(arguments=[]) as window:
+        window.type("ab")
+        window.key("BackSpace", "BackSpace", "ctrl+q")
+        assert window.exit_code() == 0, "and so does one that is empty again"
+    with Window(arguments=[]) as window:
+        window.type("keep me")
+        window.key("ctrl+q")
+        window.answer("Escape")
+        assert window.alive()
+        window.focus()
+        window.key("ctrl+q")
+        window.answer("Return")
+        window.answer("Escape")                 # no name
+        assert window.alive(), "without a name the text stays open"
+        window.focus()
+        window.key("ctrl+q")
+        window.answer("Return")
+        window.choose_file(path)
+        assert window.exit_code() == 0
+        assert path.read_bytes() == b"keep me"
+    with Window(arguments=[]) as window:
+        window.type("throw away")
+        window.key("ctrl+q")
+        window.answer("Tab", "Tab", "space")    # Discard
+        assert window.exit_code() == 0
 
 
 def check_cannot_open(root):

@@ -80,13 +80,13 @@ open_with xdg-open 'notes with spaces.md'
 open_with xdg-open plain.txt
 open_with 'gio open' plain.txt
 
-# From the applications menu there is no file: the file picker opens.
+# From the applications menu there is no file: an empty page opens.
 gio launch .local/share/applications/textembly.desktop > menu.log 2>&1 &
-window=$(timeout 10 xdotool search --sync --name '^Open a text file$' | head -n 1)
-[ -n "$window" ] || fail "the menu entry shows no file picker: $(cat menu.log)"
+window=$(timeout 10 xdotool search --sync --name '^Untitled ' | head -n 1)
+[ -n "$window" ] || fail "the menu entry shows no empty page: $(cat menu.log)"
 kill "$(xdotool getwindowpid "$window")"
 [ ! -e -- ] || fail "the menu entry made a file named --"
-pass "the menu entry without a file opens the file picker"
+pass "the menu entry without a file opens an empty page"
 
 TEXTEMBLY_BASE_URL=http://127.0.0.1:8000 sh -c "$(download http://127.0.0.1:8000/install.sh)" \
     > again.log 2>&1 < /dev/null || fail "second install: $(cat again.log)"

@@ -65,8 +65,9 @@ xdg-mime default textembly.desktop text/plain text/markdown
 
 ## Use
 
-`textembly notes.txt` opens a file. Without a path a file picker opens. A new
-path starts an empty file that the first save creates.
+`textembly notes.txt` opens a file. Without a path Textembly opens an empty
+page that is ready to write on, and the first save asks for a name. A new path
+starts an empty file that the first save creates.
 
 | Key | Action |
 | --- | --- |
@@ -79,6 +80,7 @@ path starts an empty file that the first save creates.
 | Escape | Return to the text |
 | Ctrl+Z | Undo |
 | Ctrl+X, Ctrl+C, Ctrl+V | Cut, copy and paste |
+| Ctrl+Shift+C, Ctrl+Shift+V | Copy and paste, as in a terminal |
 
 Long lines wrap at the window edge. Files over 4 MiB open unwrapped so that
 typing stays quick, and Alt+Z wraps them as well.
@@ -98,7 +100,9 @@ file mixes the two, the first save asks which one to use.
 ## Design
 
 The program has two parts. `textembly.asm` loads, checks and saves the file.
-`textembly.cpp` is the window, built with the FLTK toolkit.
+`textembly.cpp` is the window, built with the FLTK toolkit. The download and
+the Arch package use FLTK with 4 fixes for Wayland, kept in
+`release/fltk-wayland.patch`.
 
 A save writes the text to a temporary file next to the original and syncs it
 to disk. A single atomic rename then puts it in place, so after a crash the
@@ -128,6 +132,9 @@ make install-check   # runs the install command above on the distributions below
 make bench           # measures the editors and redraws the figures in docs/
 make install         # installs into ~/.local with an Open With entry
 ```
+
+`make` and `make install` use the FLTK of your system. Copy can stop working
+on Wayland in a program built that way.
 
 `make install-check` also opens files from the applications menu and through
 the default app. It then runs the release on Wayland in Sway and in Weston.

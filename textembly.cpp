@@ -7,6 +7,7 @@
 #include <FL/Fl_Button.H>
 #include <FL/Fl_Light_Button.H>
 #include <FL/Fl_Input.H>
+#include <FL/Fl_Menu_Item.H>
 #include <FL/Fl_Text_Buffer.H>
 #include <FL/Fl_Text_Editor.H>
 #include <FL/Fl_File_Chooser.H>
@@ -20,6 +21,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,7 +30,7 @@
 #include <string>
 #include <type_traits>
 
-static const char *const version = "0.4.0";
+static const char *const version = "0.5.0";
 
 // The core. textembly.asm says what each call does and returns.
 struct Bytes { char *data; size_t size; };
@@ -118,7 +120,28 @@ struct TextArea : Fl_Text_Editor {
     bool locked = false;
     using Fl_Text_Editor::Fl_Text_Editor;
     int handle(int event) override {
+        // FLTK's right click menu first drops the selection when the click is past
+        // the end of a line or below the text, and Copy would then copy nothing.
+        // With text selected, show the same menu and keep the selection.
+        if (event == FL_PUSH && Fl::event_button() == FL_RIGHT_MOUSE && buffer()->selected() &&
+            Fl::event_inside(text_area.x, text_area.y, text_area.w, text_area.h)) {
+            selection_menu();
+            return 1;
+        }
         return locked ? Fl_Text_Display::handle(event) : Fl_Text_Editor::handle(event);
+    }
+    void selection_menu() {
+        Fl_Menu_Item items[4] = {};
+        items[0].text = Fl_Input::cut_menu_text;
+        items[1].text = Fl_Input::copy_menu_text;
+        items[2].text = Fl_Input::paste_menu_text;
+        if (locked) items[0].flags = items[2].flags = FL_MENU_INACTIVE;
+        take_focus();
+        window()->cursor(FL_CURSOR_DEFAULT);
+        const Fl_Menu_Item *picked = items->popup(Fl::event_x(), Fl::event_y());
+        if (picked == &items[0]) kf_cut(0, this);
+        else if (picked == &items[1]) kf_copy(0, this);
+        else if (picked == &items[2]) kf_paste(0, this);
     }
     int top_line() const { return mTopLineNum; }
     int left_edge() const { return mHorizOffset; }
@@ -134,6 +157,7 @@ class EditorWindow : public Fl_Window {
     const char *locked_why = "";
     int endings = lf;
     int watcher = -1;           // inotify on the file's folder
+    bool untitled = false;      // a new text: the first save asks for its name
     bool modified = false;
     bool stale = false;         // the file on disk is newer than the text shown
 
@@ -176,9 +200,9 @@ class EditorWindow : public Fl_Window {
         const char *note = modified ? "unsaved" : locked_why;
         const char *also = !stale ? "" : *note ? ", changed on disk" : "changed on disk";
         const bool any = *note || *also;
-        copy_label(join({fl_filename_name(core_path()), any ? " (" : "", note, also, any ? ")" : "",
+        copy_label(join({untitled ? "Untitled" : fl_filename_name(core_path()), any ? " (" : "", note, also, any ? ")" : "",
                          " — Textembly"}).c_str());
-        if (modified || core_is_new()) save_button->activate();
+        if (modified || untitled || core_is_new()) save_button->activate();
         else save_button->deactivate();
     }
     void show_found(bool found) {
@@ -313,6 +337,15 @@ class EditorWindow : public Fl_Window {
         return path.insert(fl_filename_ext(path.c_str()) - path.c_str(), "-copy");
     }
 
+    // Ask where to save. False when the user cancels.
+    static bool pick(const char *title, const std::string &offer, std::string &name) {
+        const char *path = fl_file_chooser(title, "*", offer.c_str());
+        if (path) name = path;
+        return path;
+    }
+    static bool pick_name(std::string &name) { return pick("Save as", std::string(name), name); }
+    static bool pick_copy(std::string &name) { return pick("Save a copy", copy_path(), name); }
+
     // Saves to a path other than the open file, or over a version on disk that
     // is not the one shown. The core keeps the new file only when that worked.
     std::string save_to(const std::string &path, const std::string &text, bool ask) {
@@ -325,7 +358,7 @@ class EditorWindow : public Fl_Window {
         // on the way here cannot replace a file.
         if (problem.empty() && ask && !core_is_new() &&
             fl_choice("%s already exists.", "Cancel", nullptr, "Replace it", name_of(core_path()).c_str()) != 2)
-            problem = "The copy is not saved.";
+            problem = "Nothing was saved.";
         if (problem.empty()) {
             errno = 0;
             problem = save_problem(core_save(text.data(), text.size()));
@@ -356,12 +389,23 @@ public:
         editor->buffer(&document);
         editor->textfont(FL_COURIER);
         editor->textsize(16);
+        // Ctrl+Shift+C and V too, as in a terminal.
+        editor->add_key_binding('c', FL_CTRL | FL_SHIFT, Fl_Text_Editor::kf_copy);
+        editor->add_key_binding('v', FL_CTRL | FL_SHIFT, Fl_Text_Editor::kf_paste);
         document.add_modify_callback(changed, this);
         callback(quit_clicked, this);
         resizable(editor);
         size_range(x + quit->w() + 6, bar + 100);
         end();
         if (access(settings("/textembly/dark").c_str(), F_OK) == 0) set_dark(true);
+    }
+
+    // An empty page, ready to write.
+    void start_empty() {
+        untitled = true;
+        update_title();
+        set_wrap(true);
+        editor->take_focus();
     }
 
     // The file the core has just opened.
@@ -375,7 +419,7 @@ public:
     }
 
     bool save() {
-        if (editor->locked || (!modified && !core_is_new())) return true;
+        if (editor->locked || (!modified && !untitled && !core_is_new())) return true;
         if (endings == mixed) {
             const int choice = fl_choice("%s mixes two kinds of line endings.\nSave all lines with which one?",
                                          "Cancel", "LF (Linux)", "CRLF (Windows)", name_of(core_path()).c_str());
@@ -396,19 +440,27 @@ public:
             fl_alert("Not enough memory to save. Your edits remain open.");
             return false;
         }
-        errno = 0;
-        const int result = core_save(text.data(), text.size());
-        std::string problem = save_problem(result);
-        if (result == too_large) { fl_alert("%s", problem.c_str()); return false; }
-        const bool moved = !problem.empty();
+        int result = saved;
+        std::string problem, name;  // the name picked last for a new text
+        if (untitled) {
+            if (!pick_name(name)) return false;
+            problem = save_to(name, text, true);
+        } else {
+            errno = 0;
+            result = core_save(text.data(), text.size());
+            problem = save_problem(result);
+            if (result == too_large) { fl_alert("%s", problem.c_str()); return false; }
+        }
+        const bool moved = untitled || !problem.empty();
         while (!problem.empty()) {
-            const int choice = fl_choice("%s\nYour edits are still open.", "Cancel", "Save a copy...",
+            const int choice = fl_choice("%s\nYour text is still open.", "Cancel",
+                                         untitled ? "Choose another name..." : "Save a copy...",
                                          result == changed_on_disk ? "Overwrite" : nullptr, problem.c_str());
             if (choice == 0) return false;
             if (choice == 2) problem = save_to(std::string(core_path()), text, false);
-            else if (const char *copy = fl_file_chooser("Save a copy", "*", copy_path().c_str()))
-                problem = save_to(copy, text, true);
+            else if (untitled ? pick_name(name) : pick_copy(name)) problem = save_to(name, text, true);
         }
+        untitled = false;
         if (moved) watch();
         modified = stale = false;
         update_title();
@@ -443,9 +495,11 @@ public:
     }
 
     void close() {
-        if (modified) {
-            int choice = fl_choice("Save changes before closing?", "Cancel", "Discard", "Save");
-            if (choice == 0 || (choice == 2 && !save())) return;
+        if (modified && !(untitled && document.length() == 0)) {
+            // Enter presses the middle one, so it must be the one that loses nothing.
+            const int choice = fl_choice("%s has unsaved changes.\nSave them before closing?", "Cancel", "Save", "Discard",
+                                         untitled ? "This text" : name_of(core_path()).c_str());
+            if (choice == 0 || (choice == 1 && !save())) return;
         }
         hide();
     }
@@ -475,6 +529,9 @@ int main(int argc, char **argv) {
         std::fputs("Usage: textembly [--] [FILE]\n", help ? stdout : stderr);
         return help ? 0 : 1;
     }
+    // A program that pastes may stop reading early. FLTK is still writing then,
+    // and SIGPIPE would end Textembly and lose the edits.
+    std::signal(SIGPIPE, SIG_IGN);
     // FLTK's Wayland title bars come from libdecor, whose plugin loads GTK.
     // KDE draws title bars itself, so keep that plugin out of the process.
     const char *desktop = std::getenv("XDG_CURRENT_DESKTOP");
@@ -482,16 +539,17 @@ int main(int argc, char **argv) {
         setenv("LIBDECOR_PLUGIN_DIR", "/nonexistent", 1);
     Fl_Window::default_xclass("textembly");  // the name of the menu entry
     fl_message_title_default("Textembly");
-    if (!path) path = fl_file_chooser("Open a text file", "*", "");
-    if (!path) return 0;
-    int result;
-    const std::string problem = open_problem(path, result);
-    if (!problem.empty()) {
-        fl_alert("%s", problem.c_str());
-        return 1;
+    int result = opened;
+    if (path) {
+        const std::string problem = open_problem(path, result);
+        if (!problem.empty()) {
+            fl_alert("%s", problem.c_str());
+            return 1;
+        }
     }
     EditorWindow window;
-    window.start(result != not_utf8);
+    if (path) window.start(result != not_utf8);
+    else window.start_empty();
     window.show();
     return Fl::run();
 }

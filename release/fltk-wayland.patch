@@ -1,0 +1,151 @@
+Four faults in FLTK 1.4.5 on Wayland.
+
+1. A paste in Firefox, Emacs or another GTK program got nothing. Such a program
+   accepts the text before it asks for it. The compositor passes that on as
+   wl_data_source.target, which FLTK took for the end of a drag: it destroyed
+   the copied text. It now does so only for a drag.
+
+2. wl_data_device.set_selection got the serial of the last keyboard enter
+   event. A compositor refuses a request older than the current selection, so
+   after another program wrote the clipboard, every copy and cut failed until
+   the window lost the keyboard and got it back. It now gets the serial of the
+   key or button press that asks for the copy. The new data source also offers
+   text/plain, and replaces the old one after it is set instead of before.
+
+3. On a wlroots compositor the program crashed when no keyboard was in use. An
+   empty keymap, sent when a keyboard goes away, was compiled as if it were
+   one. A window opened without a keyboard got no keymap at all, and the
+   modifier handler used a keyboard state that did not exist.
+
+4. One press of a key could type a row of letters. FLTK repeats a held key with
+   a timer of its own. When the compositor stood still for more than half a
+   second, on a busy machine, it reported the release late and the timer went
+   on. A key now repeats only after the compositor has answered that it is
+   still down.
+
+--- a/src/drivers/Wayland/fl_wayland_clipboard_dnd.cxx
++++ b/src/drivers/Wayland/fl_wayland_clipboard_dnd.cxx
+@@ -134,7 +134,10 @@
+ 
+ 
+ static void data_source_handle_target(void *data, struct wl_data_source *source, const char *mime_type) {
+-  if (!Fl::pushed()) {
++  // A program that pastes may accept the text before it asks for it, as GTK and
++  // Firefox do. Only for a drag (data is 0) does that without a button held mean
++  // that it is over: a copy must stay.
++  if (data == 0 && !Fl::pushed()) {
+     data_source_handle_cancelled(data, source);
+     return;
+   }
+@@ -674,14 +677,21 @@
+   fl_i_own_selection[clipboard] = 1;
+   fl_selection_type[clipboard] = Fl::clipboard_plain_text;
+   if (clipboard == 1) {
+-    if (seat->data_source) wl_data_source_destroy(seat->data_source);
++    // The old source goes only after the new one is set: a clipboard that is empty
++    // for a moment invites a clipboard manager to put the old text back.
++    struct wl_data_source *old = seat->data_source;
+     seat->data_source = wl_data_device_manager_create_data_source(seat->data_device_manager);
+     // we transmit the adequate value of index in fl_selection_buffer[index]
+     wl_data_source_add_listener(seat->data_source, &data_source_listener, (void*)1);
+     wl_data_source_offer(seat->data_source, wld_plain_text_clipboard);
++    wl_data_source_offer(seat->data_source, "text/plain");
++    // The serial of the key or button press that asks for the copy. With the older
++    // serial of the window's focus, a compositor refuses the request once another
++    // program has written the clipboard.
+     wl_data_device_set_selection(seat->data_device,
+                                  seat->data_source,
+-                                 seat->keyboard_enter_serial);
++                                 seat->serial);
++    if (old) wl_data_source_destroy(old);
+ //fprintf(stderr, "wl_data_device_set_selection len=%d to %d\n", len, clipboard);
+   }
+ }
+@@ -701,8 +711,7 @@
+   // we transmit the adequate value of index in fl_selection_buffer[index]
+   wl_data_source_add_listener(seat->data_source, &data_source_listener, (void*)1);
+   wl_data_source_offer(seat->data_source, "image/bmp");
+-  wl_data_device_set_selection(seat->data_device, seat->data_source,
+-                               seat->keyboard_enter_serial);
++  wl_data_device_set_selection(seat->data_device, seat->data_source, seat->serial);
+ //fprintf(stderr, "copy_image: len=%d\n", fl_selection_length[1]);
+ }
+ 
+--- a/src/drivers/Wayland/Fl_Wayland_Screen_Driver.cxx
++++ b/src/drivers/Wayland/Fl_Wayland_Screen_Driver.cxx
+@@ -501,7 +501,12 @@
+                uint32_t format, int32_t fd, uint32_t size) {
+   struct Fl_Wayland_Screen_Driver::seat *seat =
+     (struct Fl_Wayland_Screen_Driver::seat*)data;
+-  assert(format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1);
++  // wlroots sends an empty keymap when the keyboard in use goes away, as when
++  // one is unplugged: keep the last keymap.
++  if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
++    close(fd);
++    return;
++  }
+ 
+   char *map_shm = (char*)mmap(NULL, size, PROT_READ,
+       wl_keyboard_get_version(wl_keyboard) >= 7 ? MAP_PRIVATE : MAP_SHARED, fd, 0);
+@@ -600,17 +605,44 @@
+ struct key_repeat_data_t {
+   uint32_t serial;
+   Fl_Window *window;
++  int answers;
+ };
+ 
+ #define KEY_REPEAT_DELAY 0.5 // sec
+ #define KEY_REPEAT_INTERVAL 0.05 // sec
+ 
+ 
+-static void key_repeat_timer_cb(key_repeat_data_t *key_repeat_data) {
+-  if (last_keydown_serial == key_repeat_data->serial) {
++static void key_repeat_timer_cb(key_repeat_data_t *key_repeat_data);
++
++// A compositor that stands still for a moment reports the release of a key late.
++// So a key repeats only after the compositor has answered twice that it is
++// still down: with the first answer, the release may still wait for its turn.
++static void key_repeat_ask(key_repeat_data_t *key_repeat_data);
++
++static void key_repeat_answer(void *data, struct wl_callback *callback, uint32_t) {
++  key_repeat_data_t *key_repeat_data = (key_repeat_data_t*)data;
++  wl_callback_destroy(callback);
++  if (last_keydown_serial != key_repeat_data->serial) delete key_repeat_data;
++  else if (++key_repeat_data->answers < 2) key_repeat_ask(key_repeat_data);
++  else {
+     Fl::handle(FL_KEYDOWN, key_repeat_data->window);
+     Fl::add_timeout(KEY_REPEAT_INTERVAL, (Fl_Timeout_Handler)key_repeat_timer_cb, key_repeat_data);
+   }
++}
++
++static const struct wl_callback_listener key_repeat_listener = { key_repeat_answer };
++
++static void key_repeat_ask(key_repeat_data_t *key_repeat_data) {
++  struct wl_callback *callback = wl_display_sync(Fl_Wayland_Screen_Driver::wl_display);
++  wl_callback_add_listener(callback, &key_repeat_listener, key_repeat_data);
++  wl_display_flush(Fl_Wayland_Screen_Driver::wl_display);
++}
++
++static void key_repeat_timer_cb(key_repeat_data_t *key_repeat_data) {
++  if (last_keydown_serial == key_repeat_data->serial) {
++    key_repeat_data->answers = 0;
++    key_repeat_ask(key_repeat_data);
++  }
+   else delete key_repeat_data;
+ }
+ 
+@@ -1066,6 +1098,14 @@
+           seat->wl_keyboard = wl_seat_get_keyboard(wl_seat);
+           wl_keyboard_add_listener(seat->wl_keyboard,
+                           &wl_keyboard_listener, seat);
++          // The default keymap until the compositor sends its own. While no
++          // keyboard is in use, wlroots sends none, but it does send the focus
++          // and modifier events, and their handlers need a keyboard state.
++          if (!seat->xkb_state) {
++            seat->xkb_keymap = xkb_keymap_new_from_names(seat->xkb_context, NULL,
++                                                         XKB_KEYMAP_COMPILE_NO_FLAGS);
++            if (seat->xkb_keymap) seat->xkb_state = xkb_state_new(seat->xkb_keymap);
++          }
+ //fprintf(stderr, "wl_keyboard version=%d\n", wl_keyboard_get_version(seat->wl_keyboard));
+ 
+   } else if (!have_keyboard && seat->wl_keyboard != NULL) {
